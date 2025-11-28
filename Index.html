@@ -1,0 +1,1132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Arpit - Advanced Financial Planner</title>
+    
+    <!-- React & ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        brand: {
+                            50: '#eff6ff', 100: '#dbeafe', 500: '#3b82f6', 600: '#2563eb', 700: '#1d4ed8', 900: '#1e3a8a'
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+    
+    <!-- Chart.js -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    
+    <!-- Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+
+    <style>
+        @media (min-width: 768px) {
+            ::-webkit-scrollbar { width: 8px; height: 8px; }
+            ::-webkit-scrollbar-track { background: #f1f5f9; }
+            ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+            ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+        }
+        
+        .chart-container { position: relative; height: 250px; width: 100%; }
+        
+        input:focus, select:focus { outline: none; border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.2); }
+        
+        /* Smooth transitions */
+        .animate-in { animation: fadeIn 0.4s ease-out forwards; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+        
+        /* Range Slider Styling */
+        input[type=range] { -webkit-appearance: none; width: 100%; background: transparent; }
+        input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; height: 20px; width: 20px; border-radius: 50%; background: #2563eb; cursor: pointer; margin-top: -8px; box-shadow: 0 2px 6px rgba(0,0,0,0.2); }
+        input[type=range]::-webkit-slider-runnable-track { width: 100%; height: 4px; cursor: pointer; background: #cbd5e1; border-radius: 2px; }
+        input[type=range]:focus::-webkit-slider-thumb { box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.2); }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-800 font-sans selection:bg-brand-100 selection:text-brand-900">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo, useRef, useCallback } = React;
+
+        // --- Utils & Constants ---
+        
+        const formatMoney = (amount) => {
+            if (amount === "" || amount === undefined || isNaN(amount)) return "";
+            return new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 }).format(amount);
+        };
+
+        const parseMoney = (str) => {
+            if (!str) return 0;
+            return parseFloat(str.toString().replace(/,/g, '')) || 0;
+        };
+
+        const formatCurrencyDisplay = (amount) => {
+             if (isNaN(amount)) return "₹0";
+             return "₹" + formatMoney(Math.round(amount));
+        };
+
+        const generateId = () => Math.random().toString(36).substr(2, 9);
+
+        const calculateEMI = (principal, ratePercent, tenureYears) => {
+            if (!principal || !ratePercent || !tenureYears) return 0;
+            const r = ratePercent / 12 / 100;
+            const n = tenureYears * 12;
+            return (principal * r * Math.pow(1 + r, n)) / (Math.pow(1 + r, n) - 1);
+        };
+
+        const chartColors = [
+            '#2563eb', '#059669', '#7c3aed', '#d97706', '#db2777', 
+            '#4f46e5', '#0d9488', '#ea580c', '#0891b2', '#c026d3'
+        ];
+
+        // --- CORE SIMULATION LOGIC ---
+        const runSimulation = (data) => {
+            const { profile, incomes, expenses, assets, liabilities, oneTimeGoals, tenuredGoals } = data;
+
+            let simAssets = assets.map(a => ({ 
+                ...a, 
+                currentBalance: parseFloat(a.currentValue) || 0,
+                sipAmount: parseFloat(a.sipAmount) || 0,
+                sipStartYear: parseInt(a.sipStartYear) || 0,
+                sipEndYear: parseInt(a.sipEndYear) || 0,
+                isEmergencyFund: a.type === 'Emergency Fund'
+            }));
+            
+            let simLiabilities = liabilities.map(l => ({ ...l, currentOutstanding: parseFloat(l.outstanding) || 0 }));
+            let dynamicLoans = []; 
+
+            const timeline = [];
+            const maxYear = Math.max(profile.lifeExpectancy - profile.currentAge, 40); 
+            const startYear = new Date().getFullYear();
+            let goalStatusLog = [];
+            let alerts = [];
+            let goalLedgers = {}; 
+
+            const getGoalLedger = (id, name, year) => {
+                if(!goalLedgers[id]) goalLedgers[id] = { name, years: {} };
+                if(!goalLedgers[id].years[year]) goalLedgers[id].years[year] = { totalDue: 0, paidByIncome: 0, paidByAssets: {} };
+                return goalLedgers[id].years[year];
+            }
+            const recordAssetPayment = (id, name, year, assetName, amount) => {
+                if(amount <= 0) return;
+                const rec = getGoalLedger(id, name, year);
+                if(!rec.paidByAssets[assetName]) rec.paidByAssets[assetName] = 0;
+                rec.paidByAssets[assetName] += amount;
+            }
+
+            for (let yearOffset = 0; yearOffset <= maxYear; yearOffset++) {
+                const currentYear = startYear + yearOffset;
+                
+                let projectedAnnualIncome = 0;
+                incomes.forEach(inc => {
+                    if (yearOffset >= inc.startYear && yearOffset <= inc.endYear) {
+                            projectedAnnualIncome += ((parseFloat(inc.monthlyAmount)||0) * 12 * Math.pow(1 + inc.growthRate/100, yearOffset));
+                    }
+                });
+
+                let projectedAnnualLivingExpenses = 0;
+                expenses.forEach(exp => {
+                        if (yearOffset >= exp.startYear && yearOffset <= exp.endYear) {
+                        let amt = (parseFloat(exp.amount) || 0) * Math.pow(1 + (exp.inflation || profile.inflation) / 100, yearOffset);
+                        if (exp.frequency === 'Monthly') projectedAnnualLivingExpenses += (amt * 12);
+                        else projectedAnnualLivingExpenses += amt;
+                    }
+                });
+
+                let approxAnnualDebt = 0;
+                [...simLiabilities, ...dynamicLoans].forEach(l => {
+                    let balance = l.currentOutstanding || l.outstanding;
+                    if(balance > 0) approxAnnualDebt += (l.emi * 12);
+                });
+
+                let projectedAnnualSurplus = projectedAnnualIncome - projectedAnnualLivingExpenses - approxAnnualDebt;
+                let cashflowFundedGoalsCost = 0; 
+
+                const emergencyFundTarget = (projectedAnnualLivingExpenses / 12) * (profile.emergencyFundMonths || 6);
+
+                let yearlyIncome = 0;
+                let yearlyFixedExpenses = 0; 
+                let yearlyFinancingCosts = 0; 
+                let yearlySipInvested = 0;
+                
+                // One Time Goals
+                oneTimeGoals.forEach(goal => {
+                    if (goal.yearOffset === yearOffset) {
+                        const goalInflation = (goal.inflation !== undefined && goal.inflation !== "") ? goal.inflation : profile.inflation;
+                        const cost = (parseFloat(goal.cost) || 0) * Math.pow(1 + goalInflation / 100, yearOffset);
+                        const isRealEstate = /home|house|property|apartment|flat/i.test(goal.name);
+                        const ledgerEntry = getGoalLedger(goal.id, goal.name, currentYear);
+                        ledgerEntry.totalDue = cost;
+
+                        let amountNeededUpfront = cost;
+                        let loanAmount = 0;
+                        if (goal.fundingType === 'Loan') {
+                            const dpAmount = cost * (goal.downPaymentPercent / 100);
+                            amountNeededUpfront = dpAmount;
+                            loanAmount = cost - dpAmount;
+                            ledgerEntry.totalDue = amountNeededUpfront; 
+                        }
+
+                        let funded = false;
+                        let status = "Failed";
+                        let reason = "";
+                        
+                        let eligibleAssets = [];
+                        if (goal.fundingType === 'Savings-Only') {
+                            eligibleAssets = simAssets.filter(a => a.type === 'Liquid');
+                        } else if (goal.fundingType !== 'Income-Only') {
+                            eligibleAssets = simAssets.filter(a => !a.isEmergencyFund && a.type !== 'Real Estate');
+                        }
+                        eligibleAssets.sort((a, b) => a.liquidationPriority - b.liquidationPriority);
+
+                        const totalEligibleAssetValue = eligibleAssets.reduce((sum, a) => sum + a.currentBalance, 0);
+                        const totalCapacity = projectedAnnualSurplus + (goal.fundingType === 'Income-Only' ? 0 : totalEligibleAssetValue);
+
+                        if (goal.type === 'Desire' && (totalCapacity < amountNeededUpfront || (totalCapacity + totalEligibleAssetValue - amountNeededUpfront - loanAmount < 0))) {
+                            status = "Skipped"; 
+                            reason = totalCapacity < amountNeededUpfront ? "Insufficient Total Funds" : "Negative NW Impact";
+                            ledgerEntry.status = "Skipped";
+                        } 
+                        else {
+                            let remainingToPay = amountNeededUpfront;
+                            let incomeContribution = 0;
+
+                            if (projectedAnnualSurplus > 0) {
+                                incomeContribution = Math.min(projectedAnnualSurplus, remainingToPay);
+                                projectedAnnualSurplus -= incomeContribution;
+                                cashflowFundedGoalsCost += incomeContribution;
+                                remainingToPay -= incomeContribution;
+                                ledgerEntry.paidByIncome += incomeContribution;
+                            }
+
+                            if (remainingToPay > 0 && goal.fundingType !== 'Income-Only') {
+                                for (let asset of eligibleAssets) {
+                                    if (remainingToPay <= 0) break;
+                                    let take = Math.min(asset.currentBalance, remainingToPay);
+                                    if (take > 0) {
+                                        asset.currentBalance -= take;
+                                        remainingToPay -= take;
+                                        recordAssetPayment(goal.id, goal.name, currentYear, asset.name, take);
+                                    }
+                                }
+                            }
+
+                            if (remainingToPay <= 1) {
+                                funded = true;
+                                if (incomeContribution >= amountNeededUpfront) {
+                                    status = goal.fundingType === 'Loan' ? "Financed (Income DP)" : "Cashflow";
+                                } else if (incomeContribution > 0) {
+                                    status = goal.fundingType === 'Loan' ? "Financed (Hybrid DP)" : "Hybrid (Inc+Ast)";
+                                } else {
+                                    status = goal.fundingType === 'Loan' ? "Financed (Asset DP)" : "Asset Funded";
+                                }
+
+                                if (goal.fundingType === 'Loan' && loanAmount > 0) {
+                                    const newEMI = calculateEMI(loanAmount, goal.loanInterest, goal.loanTenure);
+                                    dynamicLoans.push({ 
+                                        id: `goal_loan_${goal.id}`, goalId: goal.id, name: goal.name, 
+                                        outstanding: loanAmount, rate: goal.loanInterest, emi: newEMI, 
+                                        tenure: goal.loanTenure, isRealEstateLoan: isRealEstate 
+                                    });
+                                }
+                            } else {
+                                status = goal.fundingType === 'Loan' ? "DP Shortfall" : "Shortfall";
+                                reason = "Assets Depleted";
+                                recordAssetPayment(goal.id, goal.name, currentYear, "SHORTFALL", remainingToPay);
+                            }
+                        }
+
+                        if (funded && isRealEstate) {
+                            simAssets.push({
+                                id: `prop_${goal.id}`, name: goal.name, type: 'Real Estate',
+                                currentBalance: cost, returnRate: goalInflation,
+                                investmentPriority: 99, liquidationPriority: 99, sipAmount: 0
+                            });
+                        }
+                        goalStatusLog.push({ id: goal.id, year: currentYear, goal: goal.name, status, cost, deficit: !funded ? cost : 0, reason });
+                    }
+                });
+
+                // Monthly Cashflow Loop
+                for (let m = 0; m < 12; m++) {
+                    let monthlyCashIn = 0;
+                    let monthlyFixedOut = 0; 
+                    let monthlyEMIOut = 0;
+                    
+                    incomes.forEach(inc => {
+                        if (yearOffset >= inc.startYear && yearOffset <= inc.endYear) {
+                            monthlyCashIn += (parseFloat(inc.monthlyAmount) || 0) * Math.pow(1 + inc.growthRate / 100, yearOffset);
+                        }
+                    });
+
+                    expenses.forEach(exp => {
+                        if (yearOffset >= exp.startYear && yearOffset <= exp.endYear) {
+                            let infl = (exp.inflation !== undefined && exp.inflation !== "") ? exp.inflation : profile.inflation;
+                            let amt = (parseFloat(exp.amount) || 0) * Math.pow(1 + infl / 100, yearOffset);
+                            if (exp.frequency === 'Annual') {
+                                if (m === 0) { monthlyFixedOut += amt; yearlyFixedExpenses += amt; }
+                            } else {
+                                monthlyFixedOut += amt; yearlyFixedExpenses += amt;
+                            }
+                        }
+                    });
+
+                    if (m === 0 && cashflowFundedGoalsCost > 0) {
+                        monthlyFixedOut += cashflowFundedGoalsCost;
+                        yearlyFinancingCosts += cashflowFundedGoalsCost;
+                    }
+
+                    tenuredGoals.forEach(tg => {
+                        if (yearOffset >= tg.startYearOffset && yearOffset < (tg.startYearOffset + tg.duration)) {
+                            const tgInflation = (tg.inflation !== undefined && tg.inflation !== "") ? tg.inflation : profile.inflation;
+                            const annualCost = (parseFloat(tg.annualCost) || 0) * Math.pow(1 + tgInflation / 100, yearOffset);
+                            if (m === 5) { monthlyFixedOut += annualCost; yearlyFixedExpenses += annualCost; }
+                        }
+                    });
+
+                    const loanPayments = []; 
+                    const processLoan = (loanObj, isDynamic = false) => {
+                        let balance = isDynamic ? loanObj.outstanding : loanObj.currentOutstanding;
+                        if (balance > 10) {
+                            let rate = isDynamic ? loanObj.rate : loanObj.interestRate;
+                            let emi = parseFloat(loanObj.emi) || 0;
+                            if (emi === 0 && balance > 0) emi = calculateEMI(balance, rate, 10);
+                            let interest = balance * (rate / 100) / 12;
+                            if (balance + interest < emi) emi = balance + interest;
+                            let principal = emi - interest;
+                            if (principal < 0) principal = 0; 
+
+                            if (isDynamic) loanObj.outstanding -= principal;
+                            else loanObj.currentOutstanding -= principal;
+
+                            monthlyEMIOut += emi;
+                            yearlyFinancingCosts += emi;
+                            if (isDynamic && loanObj.goalId) loanPayments.push({ goalId: loanObj.goalId, name: loanObj.name, amount: emi });
+                        }
+                    };
+
+                    simLiabilities.forEach(l => processLoan(l, false));
+                    dynamicLoans.forEach(l => processLoan(l, true));
+
+                    yearlyIncome += monthlyCashIn;
+                    const monthlyTotalOut = monthlyFixedOut + monthlyEMIOut;
+                    let monthlySurplus = monthlyCashIn - monthlyTotalOut;
+                    let monthlyDeficit = 0;
+                    
+                    let incomeAvailableForLoans = Math.max(0, monthlyCashIn - monthlyFixedOut);
+                    loanPayments.forEach(lp => {
+                        const rec = getGoalLedger(lp.goalId, lp.name.replace(' Loan',''), currentYear);
+                        rec.totalDue += lp.amount;
+                        const totalLoansCost = monthlyEMIOut;
+                        const shareOfAvailableIncome = totalLoansCost > 0 ? (lp.amount / totalLoansCost) * incomeAvailableForLoans : 0;
+                        const incomeCovered = Math.min(lp.amount, shareOfAvailableIncome);
+                        rec.paidByIncome += incomeCovered;
+                    });
+
+                    if (monthlySurplus < 0) {
+                        monthlyDeficit = Math.abs(monthlySurplus);
+                        const liquidations = [];
+                        const liquidatableAssets = simAssets.filter(a => !a.isEmergencyFund && a.type !== 'Real Estate').sort((a, b) => a.liquidationPriority - b.liquidationPriority);
+                            
+                        for (let asset of liquidatableAssets) {
+                            if (monthlyDeficit <= 1) break; 
+                            if (asset.currentBalance > 0) {
+                                let withdraw = Math.min(asset.currentBalance, monthlyDeficit);
+                                asset.currentBalance -= withdraw;
+                                monthlyDeficit -= withdraw;
+                                liquidations.push({ name: asset.name, amount: withdraw });
+                            }
+                        }
+                        if (monthlyDeficit > 1) {
+                            const efAssets = simAssets.filter(a => a.isEmergencyFund);
+                            for (let asset of efAssets) {
+                                if (monthlyDeficit <= 1) break;
+                                if (asset.currentBalance > 0) {
+                                    let withdraw = Math.min(asset.currentBalance, monthlyDeficit);
+                                    asset.currentBalance -= withdraw;
+                                    monthlyDeficit -= withdraw;
+                                    liquidations.push({ name: asset.name, amount: withdraw });
+                                }
+                            }
+                        }
+                        
+                        let totalDeficit = Math.abs(monthlySurplus);
+                        let gapForLoans = totalDeficit - Math.max(0, monthlyFixedOut - monthlyCashIn);
+                        
+                        if (gapForLoans > 0 && loanPayments.length > 0) {
+                            const totalLiquidated = liquidations.reduce((s,x)=>s+x.amount,0);
+                            const liquidationForLoans = Math.min(totalLiquidated, gapForLoans); 
+                            
+                            loanPayments.forEach(lp => {
+                                const loanWeight = lp.amount / monthlyEMIOut;
+                                const loanNeededFromAssets = gapForLoans * loanWeight;
+                                let remainingNeedForThisLoan = loanNeededFromAssets;
+                                
+                                liquidations.forEach(liq => {
+                                    if(remainingNeedForThisLoan <= 0) return;
+                                    const assetPortionForLoans = (liquidationForLoans / totalLiquidated) * liq.amount;
+                                    const amountForThisLoan = assetPortionForLoans * loanWeight;
+                                    recordAssetPayment(lp.goalId, lp.name.replace(' Loan',''), currentYear, liq.name, amountForThisLoan);
+                                });
+                            });
+                        }
+
+                        if (monthlyDeficit > 100) {
+                            if (!alerts.find(a => a.year === currentYear && a.type === 'Expense')) {
+                                alerts.push({ year: currentYear, type: 'Expense', message: `Cashflow Crisis: Unfunded monthly expenses of ${formatCurrencyDisplay(monthlyDeficit)}.` });
+                            }
+                            monthlySurplus = 0;
+                        }
+                    } else {
+                        // Investments
+                        const currentEFValue = simAssets.filter(a => a.isEmergencyFund).reduce((sum, a) => sum + a.currentBalance, 0);
+                        let investableSurplus = monthlySurplus;
+
+                        if (currentEFValue < emergencyFundTarget) {
+                            const efGap = emergencyFundTarget - currentEFValue;
+                            const toEF = Math.min(investableSurplus, efGap);
+                            const efAssets = simAssets.filter(a => a.isEmergencyFund);
+                            if (efAssets.length > 0) { efAssets[0].currentBalance += toEF; investableSurplus -= toEF; }
+                        }
+
+                        if (investableSurplus > 0) {
+                            const activeSIPs = simAssets.filter(a => 
+                                !a.isEmergencyFund && a.type !== 'Real Estate' && 
+                                ((a.sipAmount > 0) || (profile.sipStrategy === 'Proportional' && a.sipProportion > 0)) &&
+                                yearOffset >= a.sipStartYear && yearOffset <= a.sipEndYear
+                            );
+
+                            if (profile.sipStrategy === 'Proportional') {
+                                const totalWeight = activeSIPs.reduce((sum, a) => sum + (a.sipProportion || 0), 0);
+                                if (totalWeight > 0) {
+                                    activeSIPs.forEach(asset => {
+                                        const share = (asset.sipProportion / totalWeight) * investableSurplus;
+                                        asset.currentBalance += share;
+                                        yearlySipInvested += share;
+                                    });
+                                } else {
+                                        const savings = simAssets.find(a => a.type === 'Liquid');
+                                        if(savings) savings.currentBalance += investableSurplus;
+                                }
+                            } else {
+                                const sipDemandList = activeSIPs.map(asset => {
+                                    return { 
+                                        assetRef: asset, 
+                                        requiredAmount: asset.sipAmount * Math.pow(1 + (asset.sipGrowth||0)/100, yearOffset),
+                                        priority: asset.investmentPriority
+                                    };
+                                });
+                                const totalSIPDemand = sipDemandList.reduce((sum, item) => sum + item.requiredAmount, 0);
+                                if (totalSIPDemand > 0 && investableSurplus >= totalSIPDemand) {
+                                    let excess = investableSurplus - totalSIPDemand;
+                                    sipDemandList.forEach(item => { item.assetRef.currentBalance += item.requiredAmount; yearlySipInvested += item.requiredAmount; });
+                                    const parkingAsset = simAssets.find(a => a.type === 'Liquid');
+                                    if (parkingAsset) parkingAsset.currentBalance += excess;
+                                } else {
+                                    let available = investableSurplus;
+                                    const sortedList = [...sipDemandList].sort((a, b) => a.priority - b.priority);
+                                    for (let item of sortedList) {
+                                        if (available <= 0) break;
+                                        let invest = Math.min(available, item.requiredAmount);
+                                        item.assetRef.currentBalance += invest;
+                                        yearlySipInvested += invest;
+                                        available -= invest;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                simAssets.forEach(a => {
+                    let growth = a.currentBalance * (a.returnRate / 100);
+                    a.currentBalance += growth;
+                });
+
+                let totalRealEstateValue = simAssets.filter(a => a.type === 'Real Estate').reduce((s,a)=>s+a.currentBalance,0);
+                let totalLiquidAssets = simAssets.filter(a => a.type !== 'Real Estate').reduce((s,a)=>s+a.currentBalance,0);
+                let currentEFValue = simAssets.filter(a => a.isEmergencyFund).reduce((s,a)=>s+a.currentBalance,0);
+                let totalLiabilities = simLiabilities.reduce((sum, l) => sum + l.currentOutstanding, 0);
+                let totalDynamicLoans = dynamicLoans.reduce((sum, l) => sum + l.outstanding, 0);
+                let totalDebt = totalLiabilities + totalDynamicLoans;
+
+                const assetBreakdown = simAssets.map(a => ({ name: a.name, value: a.currentBalance }));
+                const liabilityBreakdown = [...simLiabilities, ...dynamicLoans].map(l => ({ name: l.name, value: l.currentOutstanding || l.outstanding }));
+
+                timeline.push({
+                    year: currentYear, age: profile.currentAge + yearOffset,
+                    totalAssets: totalLiquidAssets + totalRealEstateValue,
+                    realEstateValue: totalRealEstateValue, liquidAssets: totalLiquidAssets,
+                    emergencyFund: currentEFValue, efTarget: emergencyFundTarget,
+                    totalLiabilities: totalDebt, netWorth: (totalLiquidAssets + totalRealEstateValue) - totalDebt,
+                    income: yearlyIncome, fixedExpenses: yearlyFixedExpenses,
+                    financingCosts: yearlyFinancingCosts, invested: yearlySipInvested,
+                    assetBreakdown, liabilityBreakdown
+                });
+
+                if (currentEFValue < emergencyFundTarget * 0.5 && !alerts.find(a => a.year === currentYear && a.type.includes('Emergency'))) {
+                    alerts.push({ year: currentYear, type: 'Emergency Fund', message: `Emergency Fund critically low.` });
+                }
+            }
+            
+            const tenuredGoalStatusLog = tenuredGoals.map(tg => {
+                const startYear = startYear + tg.startYearOffset;
+                const endYear = startYear + tg.duration;
+                const crisisYears = alerts.filter(a => a.type === 'Expense' && a.year >= startYear && a.year < endYear);
+                return { goal: tg.name, status: crisisYears.length > 0 ? 'At Risk' : 'Funded', years: `${startYear}-${endYear}`, crisisCount: crisisYears.length };
+            });
+
+            return { timeline, goalStatusLog, goalLedgers, alerts, tenuredGoalStatusLog };
+        };
+
+        const initialProfile = { name: "User", currentAge: 33, retirementAge: 55, lifeExpectancy: 85, inflation: 6, emergencyFundMonths: 6, sipStrategy: 'Growth' };
+        const initialIncomes = [{ id: 'inc1', name: "Primary Income", monthlyAmount: 122000, growthRate: 8, startYear: 0, endYear: 25 }];
+        const initialExpenses = [{ id: 'exp1', name: "Living Expenses", amount: 42000, frequency: "Monthly", inflation: 6, startYear: 0, endYear: 50 }];
+        const initialAssets = [{ id: 'ast1', name: "Emergency Fund", type: "Emergency Fund", currentValue: 200000, returnRate: 4, investmentPriority: 0, liquidationPriority: 99, sipAmount: 0, sipGrowth: 0, sipProportion: 0, sipStartYear: 0, sipEndYear: 22 }];
+        const initialLiabilities = [];
+        const initialOneTimeGoals = [{ id: 'goal1', name: "Buy House", cost: 30000000, type: "Need", yearOffset: 7, inflation: 8, fundingType: "Loan", downPaymentPercent: 20, loanInterest: 8, loanTenure: 20 }];
+        const initialTenuredGoals = [];
+
+        // --- Shared Components ---
+        const ChartComponent = ({ type, data, options, id }) => {
+            const chartRef = useRef(null);
+            const canvasRef = useRef(null);
+            useEffect(() => {
+                if (chartRef.current) chartRef.current.destroy();
+                const ctx = canvasRef.current.getContext('2d');
+                chartRef.current = new Chart(ctx, { type, data, options });
+                return () => { if (chartRef.current) chartRef.current.destroy(); }
+            }, [data, options, type]);
+            return <div className="chart-container"><canvas id={id} ref={canvasRef}></canvas></div>;
+        };
+
+        const TabBtn = ({ id, label, icon, activeTab, setActiveTab }) => (
+            <button 
+                onClick={() => setActiveTab(id)}
+                className={`flex flex-col md:flex-row items-center justify-center px-4 py-3 text-xs md:text-sm font-medium border-b-2 transition-colors duration-200 whitespace-nowrap flex-shrink-0 ${activeTab === id ? 'border-brand-600 text-brand-600' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'}`}
+            >
+                <i data-lucide={icon} className="w-5 h-5 md:w-4 md:h-4 md:mr-2 mb-1 md:mb-0"></i>
+                {label}
+            </button>
+        );
+
+        const CurrencyInput = ({ value, onChange, disabled, className }) => {
+            const [displayVal, setDisplayVal] = useState(formatMoney(value));
+            useEffect(() => { setDisplayVal(formatMoney(value)); }, [value]);
+            const handleChange = (e) => {
+                const val = e.target.value;
+                if (/^[0-9,]*$/.test(val)) {
+                    setDisplayVal(val);
+                    onChange(parseMoney(val));
+                }
+            };
+            return (
+                <div className="relative w-full">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">₹</span>
+                    <input type="text" value={displayVal} onChange={handleChange} disabled={disabled} className={`block w-full pl-7 pr-3 py-2 text-sm border-slate-300 border rounded-lg focus:ring-2 focus:ring-brand-500 focus:border-brand-500 disabled:bg-slate-100 ${className}`} />
+                </div>
+            );
+        };
+
+        const DataTable = ({ columns, data, setData, initialItem }) => {
+            const updateItem = useCallback((id, field, value, maxVal) => {
+                let finalVal = value;
+                if (maxVal !== undefined && typeof value === 'number' && value > maxVal) finalVal = maxVal;
+                setData(prev => prev.map(item => item.id === id ? { ...item, [field]: finalVal } : item));
+            }, [setData]);
+
+            const addItem = useCallback(() => setData(prev => [...prev, { ...initialItem, id: generateId() }]), [setData, initialItem]);
+            const deleteItem = useCallback((id) => setData(prev => prev.filter(i => i.id !== id)), [setData]);
+            const handleCalcEMI = (item) => updateItem(item.id, 'emi', Math.round(calculateEMI(item.outstanding, item.interestRate, item.endDateOffset)));
+
+            return (
+                <div className="mb-6">
+                    {/* Mobile View: Cards */}
+                    <div className="md:hidden space-y-4">
+                        {data.map(item => (
+                            <div key={item.id} className="bg-white p-4 rounded-xl shadow-sm border border-slate-200">
+                                {columns.map(c => {
+                                    let disabled = false;
+                                    if (item.fundingType && c.key.includes('loan') && item.fundingType !== 'Loan') disabled = true;
+                                    if (item.fundingType && c.key === 'downPaymentPercent' && item.fundingType !== 'Loan') disabled = true;
+                                    const maxVal = typeof c.max === 'function' ? c.max(item) : c.max;
+
+                                    return (
+                                        <div key={c.key} className="mb-3">
+                                            <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">
+                                                {c.label}
+                                                {c.max && <span className="text-[10px] ml-1 font-normal opacity-70">({typeof c.max === 'function' ? 'Dynamic Max' : `Max ${c.max}`})</span>}
+                                            </label>
+                                            {c.type === 'select' ? (
+                                                <select value={item[c.key]} onChange={(e) => updateItem(item.id, c.key, e.target.value)} className="block w-full text-sm border-gray-300 rounded-lg py-2 px-3 shadow-sm bg-slate-50">
+                                                    {c.options.map(o => <option key={o} value={o}>{o}</option>)}
+                                                </select>
+                                            ) : c.format === 'money' ? (
+                                                <CurrencyInput value={item[c.key]} disabled={disabled} onChange={(val) => updateItem(item.id, c.key, val)} className="bg-slate-50" />
+                                            ) : c.format === 'percent' ? (
+                                                <div className="relative">
+                                                    <input type="number" step="0.01" value={item[c.key]} disabled={disabled} onChange={(e) => updateItem(item.id, c.key, parseFloat(e.target.value) || 0)} className="block w-full pr-8 pl-3 py-2 text-sm border-slate-300 border rounded-lg bg-slate-50" />
+                                                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400">%</span>
+                                                </div>
+                                            ) : (
+                                                <input type={c.type || "text"} value={item[c.key]} disabled={disabled} max={maxVal} onChange={(e) => updateItem(item.id, c.key, c.type === 'number' ? parseFloat(e.target.value) : e.target.value, maxVal)} className="block w-full text-sm border-slate-300 rounded-lg p-2 bg-slate-50" />
+                                            )}
+                                        </div>
+                                    )
+                                })}
+                                <div className="flex justify-end pt-3 mt-3 border-t border-slate-100 gap-3">
+                                    {initialItem.outstanding !== undefined && (
+                                        <button onClick={() => handleCalcEMI(item)} className="text-brand-600 font-medium text-sm flex items-center bg-brand-50 px-3 py-2 rounded-lg"><i data-lucide="calculator" className="w-4 h-4 mr-1"></i> Calc EMI</button>
+                                    )}
+                                    <button onClick={() => deleteItem(item.id)} className="text-red-600 font-medium text-sm flex items-center bg-red-50 px-3 py-2 rounded-lg"><i data-lucide="trash-2" className="w-4 h-4 mr-1"></i> Delete</button>
+                                </div>
+                            </div>
+                        ))}
+                        <button onClick={addItem} className="w-full py-3 rounded-xl border-2 border-dashed border-slate-300 text-slate-500 font-medium hover:border-brand-500 hover:text-brand-600 transition-colors flex items-center justify-center"><i data-lucide="plus" className="w-5 h-5 mr-2"></i> Add Item</button>
+                    </div>
+
+                    {/* Desktop View: Table */}
+                    <div className="hidden md:block overflow-x-auto bg-white rounded-xl shadow-sm border border-slate-200">
+                        <table className="min-w-full divide-y divide-slate-200">
+                            <thead className="bg-slate-50">
+                                <tr>
+                                    {columns.map(c => <th key={c.key} className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">{c.label}</th>)}
+                                    <th className="px-6 py-3 text-right">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody className="bg-white divide-y divide-slate-200">
+                                {data.map(item => (
+                                    <tr key={item.id}>
+                                        {columns.map(c => {
+                                            let disabled = false;
+                                            if (item.fundingType && c.key.includes('loan') && item.fundingType !== 'Loan') disabled = true;
+                                            if (item.fundingType && c.key === 'downPaymentPercent' && item.fundingType !== 'Loan') disabled = true;
+                                            const maxVal = typeof c.max === 'function' ? c.max(item) : c.max;
+                                            return (
+                                            <td key={c.key} className="px-6 py-4 whitespace-nowrap min-w-[140px]">
+                                                {c.type === 'select' ? (
+                                                    <select value={item[c.key]} onChange={(e) => updateItem(item.id, c.key, e.target.value)} className="block w-full text-sm border-gray-300 rounded-md shadow-sm focus:ring-brand-500 focus:border-brand-500">
+                                                        {c.options.map(o => <option key={o} value={o}>{o}</option>)}
+                                                    </select>
+                                                ) : c.format === 'money' ? (
+                                                    <CurrencyInput value={item[c.key]} disabled={disabled} onChange={(val) => updateItem(item.id, c.key, val)} />
+                                                ) : c.format === 'percent' ? (
+                                                    <div className="relative">
+                                                        <input type="number" step="0.01" value={item[c.key]} disabled={disabled} onChange={(e) => updateItem(item.id, c.key, parseFloat(e.target.value) || 0)} className="block w-full pr-6 pl-2 py-1 text-sm border-slate-300 border rounded focus:ring-1 focus:ring-brand-500" />
+                                                        <span className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400">%</span>
+                                                    </div>
+                                                ) : (
+                                                    <input type={c.type || "text"} value={item[c.key]} disabled={disabled} max={maxVal} onChange={(e) => updateItem(item.id, c.key, c.type === 'number' ? parseFloat(e.target.value) : e.target.value, maxVal)} className="block w-full text-sm border-slate-300 rounded p-1 focus:ring-1 focus:ring-brand-500 disabled:bg-slate-100" />
+                                                )}
+                                            </td>
+                                        )})}
+                                        <td className="px-6 py-4 text-right flex justify-end gap-2">
+                                            {initialItem.outstanding !== undefined && (
+                                                <button onClick={() => handleCalcEMI(item)} title="Calc EMI" className="text-brand-600 hover:text-brand-900 bg-brand-50 p-1.5 rounded-lg"><i data-lucide="calculator" className="w-4 h-4"></i></button>
+                                            )}
+                                            <button onClick={() => deleteItem(item.id)} className="text-red-600 hover:text-red-900 bg-red-50 p-1.5 rounded-lg"><i data-lucide="trash-2" className="w-4 h-4"></i></button>
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                        <div className="p-4 border-t border-slate-200">
+                            <button onClick={addItem} className="flex items-center text-sm text-brand-600 hover:text-brand-800 font-medium"><i data-lucide="plus-circle" className="w-4 h-4 mr-1"></i> Add Row</button>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const RecommendationCard = ({ rec, onApply }) => {
+            const isCritical = rec.type === 'CRITICAL_GAP';
+            const isCombined = rec.type === 'COMBINED_FIX';
+            return (
+                <div className={`bg-white border-l-4 ${isCritical ? 'border-red-500' : isCombined ? 'border-purple-500' : 'border-indigo-500'} rounded-r-lg shadow-sm p-5 mb-4 animate-in`}>
+                    <div className="flex flex-col md:flex-row justify-between items-start gap-4">
+                        <div>
+                            <div className="flex items-center gap-2 mb-2">
+                                <span className={`${isCritical ? 'bg-red-100 text-red-800' : isCombined ? 'bg-purple-100 text-purple-800' : 'bg-indigo-100 text-indigo-800'} text-xs px-2 py-1 rounded font-bold uppercase tracking-wide`}>{isCritical ? 'High Impact' : isCombined ? 'Aggressive Strategy' : 'Delay Strategy'}</span>
+                                <h4 className="font-bold text-slate-800 text-base md:text-lg">{isCritical ? 'Goal Unachievable' : 'Solution Found'}</h4>
+                            </div>
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 md:gap-6 mt-4">
+                                <div>
+                                    <p className="text-xs text-slate-500 font-bold uppercase">The Problem</p>
+                                    <p className="text-red-600 font-medium mt-1">"{rec.goalName}" fails at Year {rec.currentYear}</p>
+                                    <p className="text-sm text-slate-600">Cost: {formatCurrencyDisplay(rec.cost)}</p>
+                                </div>
+                                <div>
+                                    <p className="text-xs text-slate-500 font-bold uppercase">The Prescription</p>
+                                    {isCombined ? (
+                                        <>
+                                            <p className="text-purple-700 font-bold mt-1">Delay {rec.delayYears} Yrs + Boost {rec.alphaAssetName}</p>
+                                            <p className="text-sm text-slate-600">New Allocation: {rec.newAllocation}%</p>
+                                        </>
+                                    ) : (
+                                        <>
+                                             <p className={`${isCritical ? 'text-red-700' : 'text-indigo-600'} font-bold mt-1`}>{isCritical ? `Impossible to fund.` : `Delay by ${rec.delayYears} ${rec.delayYears === 1 ? 'Year' : 'Years'}`}</p>
+                                            <p className="text-sm text-slate-600">{isCritical ? 'Reduce cost or increase income.' : `Move to Year ${rec.recommendedYear}`}</p>
+                                        </>
+                                    )}
+                                </div>
+                                <div>
+                                    <p className="text-xs text-slate-500 font-bold uppercase">The Impact</p>
+                                    <p className={`${isCritical ? 'text-slate-600' : 'text-green-600'} font-medium mt-1 text-sm`}>{rec.impact}</p>
+                                </div>
+                            </div>
+                        </div>
+                        {!isCritical && (
+                            <button onClick={() => onApply(rec)} className={`w-full md:w-auto ${isCombined ? 'bg-purple-600' : 'bg-indigo-600'} text-white px-4 py-2 rounded-lg text-sm font-medium shadow flex items-center justify-center gap-2`}>
+                                <i data-lucide="check-circle" className="w-4 h-4"></i> Apply Fix
+                            </button>
+                        )}
+                    </div>
+                </div>
+            );
+        };
+
+        const App = () => {
+            const [activeTab, setActiveTab] = useState("dashboard");
+            const [profile, setProfile] = useState(initialProfile);
+            const [incomes, setIncomes] = useState(initialIncomes);
+            const [expenses, setExpenses] = useState(initialExpenses);
+            const [assets, setAssets] = useState(initialAssets);
+            const [liabilities, setLiabilities] = useState(initialLiabilities);
+            const [oneTimeGoals, setOneTimeGoals] = useState(initialOneTimeGoals);
+            const [tenuredGoals, setTenuredGoals] = useState(initialTenuredGoals);
+            const [simulationResults, setSimulationResults] = useState(null);
+            const [recommendations, setRecommendations] = useState([]);
+
+            const planningHorizon = Math.max(0, profile.lifeExpectancy - profile.currentAge);
+
+            useEffect(() => {
+                const savedData = localStorage.getItem('finPlannerData_v21');
+                if (savedData) {
+                    try {
+                        const parsed = JSON.parse(savedData);
+                        setProfile(p => ({...p, ...parsed.profile}));
+                        if(parsed.incomes) setIncomes(parsed.incomes);
+                        if(parsed.expenses) setExpenses(parsed.expenses);
+                        if(parsed.assets) setAssets(parsed.assets);
+                        if(parsed.liabilities) setLiabilities(parsed.liabilities);
+                        if(parsed.oneTimeGoals) setOneTimeGoals(parsed.oneTimeGoals);
+                        if(parsed.tenuredGoals) setTenuredGoals(parsed.tenuredGoals);
+                    } catch (e) { console.error("Load error", e); }
+                }
+            }, []);
+
+            useEffect(() => {
+                const data = { profile, incomes, expenses, assets, liabilities, oneTimeGoals, tenuredGoals };
+                localStorage.setItem('finPlannerData_v21', JSON.stringify(data));
+            }, [profile, incomes, expenses, assets, liabilities, oneTimeGoals, tenuredGoals]);
+
+            // --- ADVISOR ENGINE ---
+            const generateRecommendations = useCallback((currentResults) => {
+                if (!currentResults) return;
+                const newRecs = [];
+                const failedGoals = currentResults.goalStatusLog.filter(g => ['Failed', 'Shortfall', 'DP Shortfall', 'Skipped'].includes(g.status));
+                const eligibleForAlpha = assets.filter(a => a.type !== 'Real Estate' && a.type !== 'Locked' && a.type !== 'Emergency Fund');
+                eligibleForAlpha.sort((a, b) => b.returnRate - a.returnRate);
+                const alphaAsset = eligibleForAlpha.length > 0 ? eligibleForAlpha[0] : null;
+
+                failedGoals.forEach(failed => {
+                    const originalGoal = oneTimeGoals.find(g => g.id === failed.id);
+                    if (!originalGoal) return;
+                    let foundSolution = false;
+                    const originalOtherFailures = failedGoals.filter(g => g.id !== failed.id).length;
+
+                    for (let delay = 0; delay <= 10; delay++) {
+                        if (foundSolution) break;
+                        const testOffset = originalGoal.yearOffset + delay;
+                        if (testOffset > planningHorizon) continue;
+                        const weightSteps = alphaAsset ? [10, 20, 30, 40, 50, 60, 70, 80, 90] : [0]; 
+
+                        for (let weight of weightSteps) {
+                            const shadowGoals = oneTimeGoals.map(g => g.id === failed.id ? { ...g, yearOffset: testOffset } : g);
+                            let shadowAssets = assets.map(a => ({...a}));
+                            let shadowProfile = {...profile};
+
+                            if (alphaAsset && weight > 0) {
+                                shadowProfile.sipStrategy = 'Proportional';
+                                const shadowAlpha = shadowAssets.find(a => a.id === alphaAsset.id);
+                                if (shadowAlpha) shadowAlpha.sipProportion = weight;
+                                const remainder = 100 - weight;
+                                const otherAssets = shadowAssets.filter(a => a.id !== alphaAsset.id && a.type !== 'Real Estate' && a.type !== 'Emergency Fund');
+                                if (otherAssets.length > 0) {
+                                    const perAsset = remainder / otherAssets.length;
+                                    otherAssets.forEach(a => a.sipProportion = perAsset);
+                                } else {
+                                    const liq = shadowAssets.find(a => a.type === 'Liquid');
+                                    if(liq) liq.sipProportion += remainder; 
+                                }
+                            }
+                            const shadowResult = runSimulation({ profile: shadowProfile, incomes, expenses, assets: shadowAssets, liabilities, oneTimeGoals: shadowGoals, tenuredGoals });
+                            const shadowLog = shadowResult.goalStatusLog.find(g => g.id === failed.id);
+                            const isSuccess = ['Financed', 'Cashflow', 'Financed (Income DP)', 'Financed (Asset DP)', 'Financed (Hybrid DP)', 'Hybrid (Inc+Ast)', 'Asset Funded'].includes(shadowLog.status);
+
+                            if (isSuccess) {
+                                const otherFailures = shadowResult.goalStatusLog.filter(g => g.id !== failed.id && ['Failed', 'Shortfall', 'DP Shortfall', 'Skipped'].includes(g.status)).length;
+                                if (otherFailures <= originalOtherFailures) {
+                                    newRecs.push({
+                                        type: 'COMBINED_FIX', goalId: failed.id, goalName: failed.goal, cost: failed.cost,
+                                        currentYear: originalGoal.yearOffset, recommendedYear: testOffset, delayYears: delay,
+                                        alphaAssetName: alphaAsset ? alphaAsset.name : '', alphaAssetId: alphaAsset ? alphaAsset.id : '', newAllocation: weight,
+                                        impact: `Achieve goal ${delay === 0 ? 'on time' : delay + ' year(s) later'} by increasing ${alphaAsset ? alphaAsset.name : 'investment'} allocation.`
+                                    });
+                                    foundSolution = true;
+                                    break; 
+                                }
+                            }
+                        }
+                    }
+                    if (!foundSolution) newRecs.push({ type: 'CRITICAL_GAP', goalId: failed.id, goalName: failed.goal, cost: failed.cost, currentYear: originalGoal.yearOffset, recommendedYear: 'N/A', delayYears: 'N/A', impact: 'Goal unachievable.' });
+                });
+                setRecommendations(newRecs);
+            }, [profile, incomes, expenses, assets, liabilities, oneTimeGoals, tenuredGoals, planningHorizon]);
+
+            const calculateProjection = useCallback(() => {
+                const results = runSimulation({ profile, incomes, expenses, assets, liabilities, oneTimeGoals, tenuredGoals });
+                setSimulationResults(results);
+                generateRecommendations(results);
+            }, [profile, incomes, expenses, assets, liabilities, oneTimeGoals, tenuredGoals, generateRecommendations]);
+
+            useEffect(() => { const timer = setTimeout(() => calculateProjection(), 500); return () => clearTimeout(timer); }, [calculateProjection]);
+
+            const handleApplyRecommendation = (rec) => {
+                if (rec.type === 'COMBINED_FIX') {
+                    setOneTimeGoals(prev => prev.map(g => g.id === rec.goalId ? { ...g, yearOffset: rec.recommendedYear } : g));
+                    if (rec.alphaAssetId && rec.newAllocation > 0) {
+                        setProfile(p => ({ ...p, sipStrategy: 'Proportional' }));
+                        setAssets(prev => {
+                            const newAssets = prev.map(a => ({...a}));
+                            const alpha = newAssets.find(a => a.id === rec.alphaAssetId);
+                            if(alpha) alpha.sipProportion = rec.newAllocation;
+                            const remainder = 100 - rec.newAllocation;
+                            const others = newAssets.filter(a => a.id !== rec.alphaAssetId && a.type !== 'Real Estate' && a.type !== 'Emergency Fund');
+                            if (others.length > 0) {
+                                const perAsset = remainder / others.length;
+                                others.forEach(a => a.sipProportion = parseFloat(perAsset.toFixed(2)));
+                            } else {
+                                const liq = newAssets.find(a => a.type === 'Liquid');
+                                if(liq) liq.sipProportion = remainder;
+                            }
+                            return newAssets;
+                        });
+                    }
+                }
+            };
+
+            const Dashboard = ({ simulationResults }) => {
+                // Initialize snapYear with currentAge + 1 to avoid index 0 issues or just default to first item
+                const [snapYear, setSnapYear] = useState(profile.currentAge);
+                
+                if (!simulationResults) return <div className="p-8 text-center text-slate-500 flex flex-col items-center"><div className="loader mb-2"></div>Calculating...</div>;
+                const { timeline, goalStatusLog, goalLedgers, alerts, tenuredGoalStatusLog } = simulationResults;
+                
+                const currentNW = timeline[0].netWorth;
+                const retireData = timeline.find(t => t.age === profile.retirementAge) || timeline[timeline.length - 1];
+                const retireNW = retireData ? retireData.netWorth : 0;
+                const deathData = timeline.find(t => t.age === profile.lifeExpectancy) || timeline[timeline.length - 1];
+                const deathNW = deathData ? deathData.netWorth : 0;
+                const isPlanSuccess = !goalStatusLog.some(g => ['Failed', 'Skipped', 'Shortfall', 'DP Shortfall'].includes(g.status)) && !alerts.some(a => a.type === 'Expense');
+
+                // --- Snapshot Logic ---
+                const snapshotIndex = timeline.findIndex(t => t.age === snapYear);
+                const snapshotData = snapshotIndex !== -1 ? timeline[snapshotIndex] : timeline[0];
+
+                const assetPieData = {
+                    labels: snapshotData.assetBreakdown.map(a => a.name),
+                    datasets: [{
+                        data: snapshotData.assetBreakdown.map(a => a.value),
+                        backgroundColor: chartColors.slice(0, snapshotData.assetBreakdown.length),
+                        borderWidth: 0
+                    }]
+                };
+
+                const liabilityPieData = {
+                    labels: snapshotData.liabilityBreakdown.map(l => l.name),
+                    datasets: [{
+                        data: snapshotData.liabilityBreakdown.map(l => l.value),
+                        backgroundColor: ['#ef4444', '#f87171', '#b91c1c'],
+                        borderWidth: 0
+                    }]
+                };
+
+                return (
+                    <div className="space-y-6 animate-in p-2 md:p-4">
+                        <div className={`p-4 rounded-2xl shadow-sm border-l-8 flex flex-col md:flex-row items-center justify-between ${isPlanSuccess ? 'bg-green-50 border-green-500 text-green-800' : 'bg-red-50 border-red-500 text-red-800'}`}>
+                            <div className="flex items-center mb-4 md:mb-0">
+                                <i data-lucide={isPlanSuccess ? "check-circle-2" : "alert-octagon"} className="w-8 h-8 mr-3"></i>
+                                <div>
+                                    <h2 className="text-xl font-bold">{isPlanSuccess ? "Plan on Track" : "Attention Needed"}</h2>
+                                    <p className="text-sm opacity-90">{isPlanSuccess ? "Goals funded." : "You have unfunded goals or cashflow gaps."}</p>
+                                    {!isPlanSuccess && <button onClick={() => setActiveTab('advisor')} className="mt-2 text-xs bg-red-100 hover:bg-red-200 text-red-800 px-3 py-1 rounded-full font-bold border border-red-300 inline-flex items-center"><i data-lucide="sparkles" className="w-3 h-3 mr-1"></i> Fix Plan</button>}
+                                </div>
+                            </div>
+                        </div>
+
+                        {recommendations.length > 0 && (
+                            <div onClick={() => setActiveTab('advisor')} className="cursor-pointer bg-indigo-50 border border-indigo-200 p-4 rounded-xl flex items-center justify-between hover:bg-indigo-100 transition">
+                                <div className="flex items-center">
+                                    <div className="bg-indigo-600 text-white p-2 rounded-full mr-3"><i data-lucide="sparkles" className="w-5 h-5"></i></div>
+                                    <div><h3 className="font-bold text-indigo-900">Advisor Recommendations</h3><p className="text-indigo-700 text-sm">We found {recommendations.length} optimization opportunities.</p></div>
+                                </div>
+                                <i data-lucide="chevron-right" className="text-indigo-400"></i>
+                            </div>
+                        )}
+
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                            {[
+                                { l: "Net Worth Today", v: currentNW, s: `Age ${profile.currentAge}` },
+                                { l: "At Retirement", v: retireNW, s: `Age ${profile.retirementAge}` },
+                                { l: "Legacy Value", v: deathNW, s: `Age ${profile.lifeExpectancy}` }
+                            ].map((k, i) => (
+                                <div key={i} className="bg-white p-5 rounded-2xl shadow-sm border border-slate-100">
+                                    <div className="text-xs font-bold text-slate-400 uppercase tracking-wide mb-1">{k.l}</div>
+                                    <div className="text-2xl md:text-3xl font-bold text-slate-800">{formatCurrencyDisplay(k.v)}</div>
+                                    <div className="text-xs text-slate-400 mt-2">{k.s}</div>
+                                </div>
+                            ))}
+                        </div>
+
+                        {/* --- SNAPSHOT TOOL --- */}
+                        <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-100">
+                            <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-6">
+                                <div>
+                                    <h3 className="text-lg font-bold text-slate-700 flex items-center"><i data-lucide="camera" className="w-5 h-5 mr-2 text-brand-500"></i>Yearly Snapshot Analyzer</h3>
+                                    <p className="text-xs text-slate-500 mt-1">Use the slider below to travel through time and see your Net Worth breakdown at any specific age.</p>
+                                </div>
+                                <div className="mt-2 md:mt-0 px-3 py-1 bg-brand-50 text-brand-800 rounded-full font-bold text-sm">
+                                    Age: {snapshotData.age} (Year {snapshotData.year})
+                                </div>
+                            </div>
+                            
+                            <div className="mb-8 px-2">
+                                <input 
+                                    type="range" 
+                                    min={profile.currentAge} 
+                                    max={profile.lifeExpectancy} 
+                                    value={snapYear} 
+                                    onChange={(e) => setSnapYear(parseInt(e.target.value))}
+                                    className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer"
+                                />
+                                <div className="flex justify-between text-xs text-slate-400 mt-2 font-medium">
+                                    <span>Age {profile.currentAge}</span>
+                                    <span>Age {Math.round((profile.currentAge + profile.lifeExpectancy)/2)}</span>
+                                    <span>Age {profile.lifeExpectancy}</span>
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+                                {/* Stats Column */}
+                                <div className="space-y-4">
+                                    <div className="p-4 bg-slate-50 rounded-xl border border-slate-100">
+                                        <p className="text-xs text-slate-500 font-bold uppercase">Net Worth</p>
+                                        <p className={`text-2xl font-bold ${snapshotData.netWorth >= 0 ? 'text-slate-800' : 'text-red-600'}`}>{formatCurrencyDisplay(snapshotData.netWorth)}</p>
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-4">
+                                        <div className="p-3 bg-green-50 rounded-xl border border-green-100">
+                                            <p className="text-xs text-green-700 font-bold uppercase">Income</p>
+                                            <p className="text-lg font-bold text-green-800">{formatMoney(snapshotData.income)}</p>
+                                        </div>
+                                        <div className="p-3 bg-red-50 rounded-xl border border-red-100">
+                                            <p className="text-xs text-red-700 font-bold uppercase">Expenses</p>
+                                            <p className="text-lg font-bold text-red-800">{formatMoney(snapshotData.fixedExpenses + snapshotData.financingCosts)}</p>
+                                        </div>
+                                    </div>
+                                    <div className="p-3 bg-blue-50 rounded-xl border border-blue-100">
+                                        <p className="text-xs text-blue-700 font-bold uppercase">Invested This Year</p>
+                                        <p className="text-lg font-bold text-blue-800">{formatMoney(snapshotData.invested)}</p>
+                                    </div>
+                                </div>
+
+                                {/* Assets Chart */}
+                                <div className="flex flex-col items-center">
+                                    <h4 className="text-sm font-bold text-slate-500 mb-2">Assets Breakdown</h4>
+                                    <div className="w-48 h-48">
+                                        <ChartComponent id="snapAssets" type="doughnut" data={assetPieData} options={{ maintainAspectRatio: false, plugins: { legend: { display: false } } }} />
+                                    </div>
+                                    <p className="text-xs text-slate-400 mt-2 text-center">Total: {formatCurrencyDisplay(snapshotData.totalAssets)}</p>
+                                </div>
+
+                                {/* Liabilities Chart */}
+                                <div className="flex flex-col items-center">
+                                    <h4 className="text-sm font-bold text-slate-500 mb-2">Liabilities Breakdown</h4>
+                                    {snapshotData.totalLiabilities > 0 ? (
+                                        <div className="w-48 h-48">
+                                            <ChartComponent id="snapLiab" type="doughnut" data={liabilityPieData} options={{ maintainAspectRatio: false, plugins: { legend: { display: false } } }} />
+                                        </div>
+                                    ) : (
+                                        <div className="w-48 h-48 flex items-center justify-center text-slate-300 text-sm italic border-2 border-dashed border-slate-200 rounded-full">No Debt</div>
+                                    )}
+                                    <p className="text-xs text-slate-400 mt-2 text-center">Total: {formatCurrencyDisplay(snapshotData.totalLiabilities)}</p>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                             <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-100">
+                                <h3 className="text-lg font-bold mb-4 text-slate-700">Goal Timeline</h3>
+                                <div className="space-y-3 max-h-[300px] overflow-y-auto pr-2 custom-scrollbar">
+                                    {goalStatusLog.length === 0 && <p className="text-slate-400 italic text-sm">No goals set.</p>}
+                                    {goalStatusLog.map((g, i) => (
+                                        <div key={i} className={`p-3 rounded-xl border flex flex-col ${['Skipped', 'Shortfall', 'DP Shortfall'].includes(g.status) ? 'bg-red-50 border-red-100' : 'bg-green-50 border-green-100'}`}>
+                                            <div className="flex justify-between items-center">
+                                                <span className="font-bold text-slate-700 text-sm">{g.year} - {g.goal}</span>
+                                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${['Skipped', 'Shortfall'].includes(g.status) ? 'bg-red-200 text-red-800' : 'bg-green-200 text-green-800'}`}>{g.status}</span>
+                                            </div>
+                                            {g.deficit > 0 && <span className="text-xs text-red-600 mt-1">Shortfall: {formatCurrencyDisplay(g.deficit)}</span>}
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                             <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-100">
+                                <h3 className="text-lg font-bold mb-4 text-slate-700">Detailed Annual Projections</h3>
+                                <div className="overflow-x-auto rounded-lg border border-slate-200 max-h-[300px]">
+                                    <table className="min-w-full divide-y divide-slate-200 text-xs md:text-sm relative">
+                                        <thead className="bg-slate-50 sticky top-0">
+                                            <tr>
+                                                {['Year', 'Income', 'Exp.', 'Inv.', 'Net Worth'].map(h => <th key={h} className="px-3 py-3 text-right first:text-left text-slate-500 font-semibold">{h}</th>)}
+                                            </tr>
+                                        </thead>
+                                        <tbody className="bg-white divide-y divide-slate-100">
+                                            {timeline.map((t, idx) => (
+                                                <tr key={idx} className={`hover:bg-slate-50 ${t.age === snapYear ? 'bg-brand-50' : ''}`}>
+                                                    <td className="px-3 py-2 text-slate-500">{t.year} <span className="opacity-50">({t.age})</span></td>
+                                                    <td className="px-3 py-2 text-right text-emerald-600">{formatMoney(t.income)}</td>
+                                                    <td className="px-3 py-2 text-right text-rose-600">{formatMoney(t.fixedExpenses + t.financingCosts)}</td>
+                                                    <td className="px-3 py-2 text-right text-blue-600">{formatMoney(t.invested)}</td>
+                                                    <td className="px-3 py-2 text-right font-bold text-slate-800">{formatMoney(t.netWorth)}</td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                );
+            };
+
+            return (
+                <div className="min-h-screen pb-24 md:pb-10 bg-slate-50">
+                    <header className="bg-white/80 backdrop-blur-md sticky top-0 z-20 border-b border-slate-200">
+                        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                            <div className="flex justify-between items-center h-16">
+                                <div className="flex items-center">
+                                    <div className="w-8 h-8 bg-brand-600 rounded-lg flex items-center justify-center text-white font-bold text-xl mr-3 shadow-lg shadow-brand-200">A</div>
+                                    <h1 className="text-xl font-bold text-slate-800 tracking-tight">ARPIT <span className="text-slate-400 font-normal text-sm ml-2 hidden md:inline">Wealth Planner</span></h1>
+                                </div>
+                            </div>
+                            <div className="flex overflow-x-auto no-scrollbar gap-1 pb-1">
+                                {[
+                                    {id: 'dashboard', icon: 'layout-dashboard', l: 'Dash'},
+                                    {id: 'advisor', icon: 'sparkles', l: 'Advisor'},
+                                    {id: 'profile', icon: 'user', l: 'Profile'},
+                                    {id: 'incomes', icon: 'arrow-down-circle', l: 'Incomes'},
+                                    {id: 'expenses', icon: 'arrow-up-circle', l: 'Expenses'},
+                                    {id: 'assets', icon: 'briefcase', l: 'Assets'},
+                                    {id: 'liabilities', icon: 'credit-card', l: 'Loans'},
+                                    {id: 'goals', icon: 'target', l: 'Goals'}
+                                ].map(t => <TabBtn key={t.id} id={t.id} label={t.l} icon={t.icon} activeTab={activeTab} setActiveTab={setActiveTab} />)}
+                            </div>
+                        </div>
+                    </header>
+                    <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+                        {activeTab === 'dashboard' && <Dashboard simulationResults={simulationResults} />}
+                        {activeTab === 'advisor' && (
+                            <div className="max-w-4xl mx-auto">
+                                <div className="text-center mb-8">
+                                    <h2 className="text-2xl font-bold text-slate-800 mb-2">Smart Advisor</h2>
+                                    <p className="text-slate-500 text-sm">Automated analysis of your financial gaps.</p>
+                                </div>
+                                {recommendations.length === 0 ? (
+                                    <div className="text-center p-12 bg-white rounded-2xl shadow-sm border border-slate-100">
+                                        <div className="bg-green-100 text-green-600 p-4 rounded-full inline-block mb-4"><i data-lucide="check" className="w-8 h-8"></i></div>
+                                        <h3 className="text-lg font-bold text-slate-700">All Goals Funded</h3>
+                                        <p className="text-slate-500 mt-2">Your current plan looks solid.</p>
+                                    </div>
+                                ) : <div className="space-y-4">{recommendations.map((rec, i) => <RecommendationCard key={i} rec={rec} onApply={handleApplyRecommendation} />)}</div>}
+                            </div>
+                        )}
+                        {activeTab === 'profile' && (
+                            <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-100 max-w-2xl mx-auto">
+                                <h3 className="text-lg font-bold mb-4 text-slate-700">Personal Details</h3>
+                                <div className="grid grid-cols-1 gap-4">
+                                    <div className="grid grid-cols-2 gap-4">
+                                        <div><label className="text-xs font-bold text-slate-500 uppercase">Name</label><input type="text" value={profile.name} onChange={e=>setProfile({...profile, name: e.target.value})} className="w-full border p-2 rounded-lg bg-slate-50 mt-1"/></div>
+                                        <div><label className="text-xs font-bold text-slate-500 uppercase">Current Age</label><input type="number" value={profile.currentAge} onChange={e=>setProfile({...profile, currentAge: +e.target.value})} className="w-full border p-2 rounded-lg bg-slate-50 mt-1"/></div>
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-4">
+                                        <div><label className="text-xs font-bold text-slate-500 uppercase">Retire Age</label><input type="number" value={profile.retirementAge} onChange={e=>setProfile({...profile, retirementAge: +e.target.value})} className="w-full border p-2 rounded-lg bg-slate-50 mt-1"/></div>
+                                        <div><label className="text-xs font-bold text-slate-500 uppercase">Life Exp.</label><input type="number" value={profile.lifeExpectancy} onChange={e=>setProfile({...profile, lifeExpectancy: +e.target.value})} className="w-full border p-2 rounded-lg bg-slate-50 mt-1"/></div>
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-4">
+                                        <div><label className="text-xs font-bold text-slate-500 uppercase">Inflation %</label><input type="number" value={profile.inflation} onChange={e=>setProfile({...profile, inflation: +e.target.value})} className="w-full border p-2 rounded-lg bg-slate-50 mt-1"/></div>
+                                        <div><label className="text-xs font-bold text-slate-500 uppercase">Emergency (M)</label><input type="number" value={profile.emergencyFundMonths} onChange={e=>setProfile({...profile, emergencyFundMonths: +e.target.value})} className="w-full border p-2 rounded-lg bg-slate-50 mt-1"/></div>
+                                    </div>
+                                    <div><label className="text-xs font-bold text-slate-500 uppercase">SIP Strategy</label><select value={profile.sipStrategy} onChange={e=>setProfile({...profile, sipStrategy: e.target.value})} className="w-full border p-2 rounded-lg bg-slate-50 mt-1"><option value="Growth">Fixed Growth</option><option value="Proportional">Proportional</option></select></div>
+                                </div>
+                            </div>
+                        )}
+                        {activeTab === 'incomes' && <DataTable data={incomes} setData={setIncomes} initialItem={{name: 'New Income', monthlyAmount: 0, growthRate: 5, startYear: 0, endYear: 20}} columns={[{key:'name',label:'Source'},{key:'monthlyAmount',label:'Monthly Amt',type:'number',format:'money'},{key:'growthRate',label:'Growth %',type:'number',format:'percent'},{key:'startYear',label:'Start Year',type:'number'},{key:'endYear',label:'End Year',type:'number',max: planningHorizon}]} />}
+                        {activeTab === 'expenses' && <DataTable data={expenses} setData={setExpenses} initialItem={{name: 'New Expense', amount: 0, frequency: 'Monthly', inflation: 6, startYear: 0, endYear: 40}} columns={[{key:'name',label:'Category'},{key:'amount',label:'Amount',type:'number',format:'money'},{key:'frequency',label:'Frequency',type:'select',options:['Monthly','Annual']},{key:'inflation',label:'Inflation %',type:'number',format:'percent'},{key:'endYear',label:'Duration',type:'number',max: planningHorizon}]} />}
+                        {activeTab === 'assets' && (
+                            <div>
+                                <div className="bg-blue-50 border border-blue-100 rounded-xl p-4 mb-6 text-sm text-slate-700">
+                                    <h4 className="font-bold text-blue-800 mb-2 flex items-center"><i data-lucide="info" className="w-4 h-4 mr-2"/> Asset Guide</h4>
+                                    <ul className="list-disc pl-5 space-y-1">
+                                        <li><strong>Liquid Assets:</strong> Savings/Cash (Priority 1 for funding goals).</li>
+                                        <li><strong>Growth Assets:</strong> Equity/Mutual Funds (Higher risk/return).</li>
+                                        <li><strong>Emergency Fund:</strong> Safety net (fills first, never sold for goals).</li>
+                                        <li><strong>SIP Strategies:</strong> 'Growth' (Fixed amt + annual step-up) vs 'Proportional' (Allocates % of total surplus).</li>
+                                    </ul>
+                                </div>
+                                {profile.sipStrategy === 'Proportional' && Math.abs(assets.reduce((sum, a) => sum + (a.sipProportion || 0), 0) - 100) > 0.1 && <div className="bg-red-50 border-l-4 border-red-500 p-4 text-red-700 mb-4 rounded-r-lg"><p className="font-bold text-sm">Allocation Error</p><p className="text-xs">SIP Proportion must equal 100%.</p></div>}
+                                <DataTable data={assets} setData={setAssets} initialItem={{name: 'New Asset', type: 'Growth', currentValue: 0, returnRate: 8, investmentPriority: 5, liquidationPriority: 5, sipAmount: 0, sipGrowth: 0, sipProportion: 0, sipStartYear: 0, sipEndYear: 20}} columns={[{key:'name',label:'Asset Name'},{key:'type',label:'Type',type:'select',options:['Emergency Fund','Liquid','Growth','Locked','Commodity']},{key:'currentValue',label:'Current Val',type:'number',format:'money'},{key:'returnRate',label:'Return %',type:'number',format:'percent'},{key:'liquidationPriority',label:'Liq. Prio',type:'number'},...(profile.sipStrategy === 'Growth' ? [{key:'sipAmount',label:'SIP Amt',type:'number',format:'money'},{key:'sipGrowth',label:'SIP StepUp %',type:'number',format:'percent'}] : [{key:'sipProportion',label:'Surplus %',type:'number',format:'percent'}]),{key:'sipStartYear',label:'SIP Start Yr',type:'number'},{key:'sipEndYear',label:'SIP End Yr',type:'number',max: planningHorizon}]} />
+                            </div>
+                        )}
+                        {activeTab === 'liabilities' && <DataTable data={liabilities} setData={setLiabilities} initialItem={{name: 'New Loan', outstanding: 0, interestRate: 9, emi: 0, endDateOffset: 10}} columns={[{key:'name',label:'Loan Name'},{key:'outstanding',label:'Principal',type:'number',format:'money'},{key:'interestRate',label:'Int %',type:'number',format:'percent'},{key:'endDateOffset',label:'Tenure',type:'number'},{key:'emi',label:'EMI',type:'number',format:'money'}]} />}
+                        {activeTab === 'goals' && (
+                            <div className="space-y-8">
+                                <div className="bg-indigo-50 border border-indigo-100 rounded-xl p-4 mb-6 text-sm text-slate-700">
+                                    <h4 className="font-bold text-indigo-800 mb-2 flex items-center"><i data-lucide="info" className="w-4 h-4 mr-2"/> Funding Guide</h4>
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-2">
+                                        <p><strong>Asset Funded:</strong> Sells investments (Liquid first, then Growth).</p>
+                                        <p><strong>Loan Funded:</strong> Pays Down Payment from assets, takes loan for rest.</p>
+                                        <p><strong>Income-Only:</strong> Paid from that year's cash flow. No assets sold.</p>
+                                        <p><strong>Savings-Only:</strong> Uses only Liquid/Savings assets.</p>
+                                    </div>
+                                </div>
+                                <div><h3 className="text-lg font-bold text-slate-700 mb-2 flex items-center"><i data-lucide="flag" className="mr-2 w-5 h-5 text-brand-600"></i>One-Time Goals</h3><DataTable data={oneTimeGoals} setData={setOneTimeGoals} initialItem={{name: 'New Goal', cost: 0, type: 'Desire', yearOffset: 5, inflation: 6, fundingType: 'Asset', downPaymentPercent: 20, loanInterest: 9, loanTenure: 10}} columns={[{ key: 'name', label: 'Goal Name' }, { key: 'cost', label: 'Cost', type: 'number',format:'money' }, { key: 'type', label: 'Priority', type: 'select', options: ['Need', 'Desire'] }, { key: 'yearOffset', label: 'Years Away', type: 'number' }, { key: 'inflation', label: 'Inflation %', type: 'number',format:'percent' }, { key: 'fundingType', label: 'Funding', type: 'select', options: ['Asset', 'Loan', 'Savings-Only', 'Income-Only'] }, { key: 'downPaymentPercent', label: 'DP %', type: 'number',format:'percent' }, { key: 'loanInterest', label: 'Loan Int %', type: 'number',format:'percent' }, { key: 'loanTenure', label: 'Loan Yrs', type: 'number', max: (item) => Math.max(0, planningHorizon - (item.yearOffset || 0)) }]} /></div>
+                                <div><h3 className="text-lg font-bold text-slate-700 mb-2 flex items-center"><i data-lucide="calendar-clock" className="mr-2 w-5 h-5 text-brand-600"></i>Tenured Expenses</h3><DataTable data={tenuredGoals} setData={setTenuredGoals} initialItem={{name: 'New Expense', annualCost: 0, startYearOffset: 10, duration: 4, inflation: 8}} columns={[{ key: 'name', label: 'Expense Name' }, { key: 'annualCost', label: 'Annual Cost', type: 'number',format:'money' }, { key: 'startYearOffset', label: 'Starts In', type: 'number', max: planningHorizon }, { key: 'duration', label: 'Duration', type: 'number', max: planningHorizon }, { key: 'inflation', label: 'Inflation %', type: 'number',format:'percent' }]} /></div>
+                            </div>
+                        )}
+                    </main>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+        setTimeout(() => lucide.createIcons(), 100);
+        setInterval(() => lucide.createIcons(), 2000); 
+    </script>
+</body>
+</html>
